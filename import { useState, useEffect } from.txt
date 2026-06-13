@@ -1,0 +1,903 @@
+import { useState, useEffect } from "react";
+
+const GESTOR_EMAIL = "financeiro@empresa.com";
+const CATS = ["Transporte", "Alimentação", "Hospedagem", "Outros"];
+const SL = { pendente:"Pendente", enviado:"Enviado", aprovado:"Aprovado", reprovado:"Reprovado" };
+const SC = { pendente:"#b47a00", enviado:"#2b5be0", aprovado:"#1a7a3a", reprovado:"#a32d2d" };
+const SB = { pendente:"#faeeda", enviado:"#e6f1fb", aprovado:"#eaf3de", reprovado:"#fcebeb" };
+
+function brl(v){ return Number(v).toLocaleString("pt-BR",{style:"currency",currency:"BRL"}); }
+function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+
+async function dbGet(k){ try{ const r=await window.storage.get(k); return r?JSON.parse(r.value):null; }catch{ return null; } }
+async function dbSet(k,v){ try{ await window.storage.set(k,JSON.stringify(v)); }catch{} }
+
+const cs = {
+  card:{ background:"#fff", borderRadius:12, border:"1px solid #e0e0e0", padding:"14px 16px", marginBottom:12 },
+  sm:{ fontSize:13, color:"#666" },
+  inp:{ width:"100%", boxSizing:"border-box", marginBottom:10, background:"#fff", color:"#111",
+        border:"1px solid #ccc", borderRadius:8, padding:"10px 12px", fontSize:15 },
+  pri:{ padding:"13px 0", width:"100%", borderRadius:10, border:"none", background:"#2b5be0",
+        color:"#fff", fontWeight:500, fontSize:15, cursor:"pointer" },
+  btn:(x={})=>Object.assign({ padding:"8px 16px", borderRadius:8, border:"1px solid #ccc",
+        background:"#fff", cursor:"pointer", fontSize:14, color:"#333" }, x),
+  badge:(st)=>({ display:"inline-block", padding:"3px 10px", borderRadius:20, fontSize:12,
+        fontWeight:500, background:SB[st]||"#f1f1f1", color:SC[st]||"#555" }),
+};
+
+function Modal({ children, onClose }){
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:200,display:"flex",alignItems:"flex-end"}} onClick={onClose}>
+      <div style={{width:"100%",background:"#fff",borderRadius:"20px 20px 0 0",padding:"22px 18px 36px",maxHeight:"90vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Header({ title, back, onBack, onLogout }){
+  return (
+    <div style={{display:"flex",alignItems:"center",gap:8,padding:"14px 16px",borderBottom:"1px solid #e8e8e8",position:"sticky",top:0,background:"#fff",zIndex:50}}>
+      {back && <button style={cs.btn({padding:"6px 12px",fontSize:16})} onClick={onBack}>←</button>}
+      <div style={{flex:1,fontWeight:600,fontSize:16,color:"#111"}}>{title}</div>
+      {onLogout && <button style={cs.btn({fontSize:12,color:"#888"})} onClick={onLogout}>Sair</button>}
+    </div>
+  );
+}
+
+function Lbl({ c }){ return <div style={{fontSize:13,color:"#555",marginBottom:4,marginTop:4}}>{c}</div>; }
+
+function DownloadBanner({ onDownload }){
+  return (
+    <div style={{background:"#fff8e1",border:"1px solid #ffe082",borderRadius:10,padding:"12px 14px",margin:"12px 16px 0",fontSize:13,color:"#7a5800"}}>
+      <strong>📱 Usando no celular?</strong> Para câmera e galeria funcionarem, baixe o app e abra no Chrome/Safari.{" "}
+      <button onClick={onDownload} style={{color:"#2b5be0",background:"none",border:"none",cursor:"pointer",fontWeight:600,fontSize:13,padding:0}}>
+        Baixar app ↓
+      </button>
+    </div>
+  );
+}
+
+export default function App(){
+  const [user, setUser] = useState(null);
+  const [users, setUsers] = useState({});
+  const [viagens, setViagens] = useState([]);
+  const [screen, setScreen] = useState("login");
+  const [selV, setSelV] = useState(null);
+  const [modal, setModal] = useState(null);
+  const [ready, setReady] = useState(false);
+
+  const [lF, setLF] = useState({email:"",pw:"",err:""});
+  const [rF, setRF] = useState({email:"",name:"",pw:"",err:""});
+  const [vF, setVF] = useState({nome:"",destino:"",inicio:"",fim:""});
+  const [gF, setGF] = useState({data:"",cat:"Transporte",desc:"",val:"",outros:"",recibo:null});
+  const [coment, setComent] = useState("");
+
+  useEffect(()=>{
+    (async()=>{
+      const u = await dbGet("users"); if(u) setUsers(u);
+      const v = await dbGet("viagens"); if(v) setViagens(v);
+      setReady(true);
+    })();
+  },[]);
+
+  async function saveU(u){ setUsers(u); await dbSet("users",u); }
+  async function saveV(v){ setViagens(v); await dbSet("viagens",v); }
+
+  function logout(){ setUser(null); setScreen("login"); setLF({email:"",pw:"",err:""}); }
+
+  function doLogin(){
+    if(lF.email===GESTOR_EMAIL && lF.pw==="admin123"){
+      setUser({email:GESTOR_EMAIL,name:"Gestor Financeiro",role:"gestor"}); setScreen("gestor"); return;
+    }
+    const u = users[lF.email];
+    if(!u||u.pw!==lF.pw){ setLF(d=>({...d,err:"E-mail ou senha incorretos."})); return; }
+    setUser({email:lF.email,name:u.name,role:"colaborador"}); setScreen("home");
+  }
+
+  async function doReg(){
+    if(!rF.email||!rF.name||!rF.pw){ setRF(d=>({...d,err:"Preencha todos os campos."})); return; }
+    if(rF.email===GESTOR_EMAIL){ setRF(d=>({...d,err:"E-mail reservado."})); return; }
+    if(users[rF.email]){ setRF(d=>({...d,err:"E-mail já cadastrado."})); return; }
+    const nu = {...users,[rF.email]:{name:rF.name,pw:rF.pw}};
+    await saveU(nu);
+    setUser({email:rF.email,name:rF.name,role:"colaborador"}); setScreen("home");
+  }
+
+  async function criarV(){
+    if(!vF.nome||!vF.destino||!vF.inicio||!vF.fim) return;
+    const nv = {id:uid(),userEmail:user.email,userName:user.name,...vF,status:"pendente",comentario:"",gastos:[]};
+    await saveV([...viagens,nv]);
+    setVF({nome:"",destino:"",inicio:"",fim:""}); setModal(null);
+  }
+
+  const selVAtual = selV ? viagens.find(v=>v.id===selV.id) : null;
+
+  async function addGasto(){
+    if(!gF.data||!gF.desc||!gF.val) return;
+    const g = {id:uid(),data:gF.data,categoria:gF.cat,descricao:gF.desc,valor:parseFloat(gF.val)||0,outros:gF.outros,recibo:gF.recibo};
+    await saveV(viagens.map(v=>v.id===selVAtual.id?{...v,gastos:[...v.gastos,g]}:v));
+    setGF({data:"",cat:"Transporte",desc:"",val:"",outros:"",recibo:null}); setModal(null);
+  }
+
+  async function delGasto(gid){
+    await saveV(viagens.map(v=>v.id===selVAtual.id?{...v,gastos:v.gastos.filter(g=>g.id!==gid)}:v));
+  }
+
+  function anexar(file, gid){
+    const r = new FileReader();
+    r.onload = async e => {
+      await saveV(viagens.map(v=>({...v,gastos:v.gastos.map(g=>g.id===gid?{...g,recibo:e.target.result}:g)})));
+    };
+    r.readAsDataURL(file);
+  }
+
+  async function enviar(vid){
+    const v = viagens.find(x=>x.id===vid);
+    await saveV(viagens.map(x=>x.id===vid?{...x,status:"enviado"}:x));
+    const tot = v.gastos.reduce((s,g)=>s+g.valor,0);
+    const body = encodeURIComponent(`Solicitação de reembolso\n\nColaborador: ${user.name}\nViagem: ${v.nome}\nDestino: ${v.destino}\nPeríodo: ${v.inicio} a ${v.fim}\nTotal: R$ ${tot.toFixed(2)}\n\nAcesse o sistema para aprovar.`);
+    window.open(`mailto:${GESTOR_EMAIL}?subject=${encodeURIComponent("Reembolso: "+v.nome)}&body=${body}`);
+  }
+
+  async function decidir(vid,dec){
+    await saveV(viagens.map(v=>v.id===vid?{...v,status:dec,comentario:coment}:v));
+    setComent(""); setModal(null);
+  }
+
+  function printR(v){
+    const tot = v.gastos.reduce((s,g)=>s+g.valor,0);
+    const rows = v.gastos.map(g=>`<tr><td>${g.data}</td><td>${g.categoria}${g.outros?" - "+g.outros:""}</td><td>${g.descricao}</td><td>R$ ${g.valor.toFixed(2)}</td>${g.recibo?`<td><img src="${g.recibo}" style="height:60px"/></td>`:"<td>-</td>"}</tr>`).join("");
+    const w = window.open("","_blank");
+    w.document.write(`<html><head><title>Relatório</title><style>body{font-family:sans-serif;padding:24px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:8px;font-size:13px}th{background:#f0f0f0}@media print{button{display:none}}</style></head><body><h2>Relatório de Reembolso</h2><p><b>Colaborador:</b> ${v.userName}</p><p><b>Viagem:</b> ${v.nome} — ${v.destino}</p><p><b>Período:</b> ${v.inicio} a ${v.fim}</p><p><b>Status:</b> ${SL[v.status]||v.status}</p><table><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Valor</th><th>Recibo</th></tr>${rows}<tr><td colspan="3"><b>Total</b></td><td><b>R$ ${tot.toFixed(2)}</b></td><td></td></tr></table>${v.comentario?`<p><b>Comentário:</b> ${v.comentario}</p>`:""}<br><button onclick="window.print()">Imprimir / PDF</button></body></html>`);
+    w.document.close();
+  }
+
+  function downloadApp(){
+    // Build a self-contained HTML that uses localStorage (works when opened directly in browser)
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
+<title>TravelExpense</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+body{background:#f7f8fa;min-height:100vh}
+input,select,textarea{font-size:16px!important}
+.card{background:#fff;border-radius:12px;border:1px solid #e0e0e0;padding:14px 16px;margin-bottom:12px}
+.inp{width:100%;box-sizing:border-box;margin-bottom:10px;background:#fff;color:#111;border:1px solid #ccc;border-radius:8px;padding:10px 12px;font-size:16px}
+.pri{padding:13px 0;width:100%;border-radius:10px;border:none;background:#2b5be0;color:#fff;font-weight:500;font-size:16px;cursor:pointer}
+.hdr{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid #e8e8e8;position:sticky;top:0;background:#fff;z-index:50}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:200;display:flex;align-items:flex-end}
+.modal-box{width:100%;background:#fff;border-radius:20px 20px 0 0;padding:22px 18px 36px;max-height:90vh;overflow-y:auto}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:500}
+.lbl{font-size:13px;color:#555;margin-bottom:4px;margin-top:4px}
+.sm{font-size:13px;color:#666}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+var GESTOR="financeiro@empresa.com";
+var CATS=["Transporte","Alimenta\\u00e7\\u00e3o","Hospedagem","Outros"];
+var SL={pendente:"Pendente",enviado:"Enviado",aprovado:"Aprovado",reprovado:"Reprovado"};
+var SC={pendente:"#b47a00",enviado:"#2b5be0",aprovado:"#1a7a3a",reprovado:"#a32d2d"};
+var SB={pendente:"#faeeda",enviado:"#e6f1fb",aprovado:"#eaf3de",reprovado:"#fcebeb"};
+function brl(v){return Number(v).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+function lsGet(k){try{return JSON.parse(localStorage.getItem(k));}catch(e){return null;}}
+function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+function qs(s){return document.querySelector(s);}
+function el(tag,attrs,children){
+  var e=document.createElement(tag);
+  if(attrs)Object.keys(attrs).forEach(function(k){
+    if(k==="style"&&typeof attrs[k]==="object"){Object.assign(e.style,attrs[k]);}
+    else if(k.startsWith("on")){e.addEventListener(k.slice(2).toLowerCase(),attrs[k]);}
+    else if(k==="className"){e.className=attrs[k];}
+    else{e.setAttribute(k,attrs[k]);}
+  });
+  if(children){(Array.isArray(children)?children:[children]).forEach(function(c){
+    if(c==null||c===false)return;
+    e.appendChild(typeof c==="string"?document.createTextNode(c):c);
+  });}
+  return e;
+}
+var state={user:null,users:lsGet("te_users")||{},viagens:lsGet("te_viagens")||[],screen:"login",selV:null,modal:null,
+  lF:{email:"",pw:"",err:""},rF:{email:"",name:"",pw:"",err:""},
+  vF:{nome:"",destino:"",inicio:"",fim:""},
+  gF:{data:"",cat:"Transporte",desc:"",val:"",outros:"",recibo:null},coment:""};
+function saveU(u){state.users=u;lsSet("te_users",u);}
+function saveV(v){state.viagens=v;lsSet("te_viagens",v);}
+function totV(v){return v.gastos.reduce(function(s,g){return s+g.valor;},0);}
+function catTots(v){return CATS.map(function(c){return{cat:c,tot:v.gastos.filter(function(g){return g.categoria===c;}).reduce(function(s,g){return s+g.valor;},0)};});}
+function badgeSt(st){return{background:SB[st]||"#f1f1f1",color:SC[st]||"#555"};}
+function btn(label,onclick,extra){return el("button",Object.assign({style:Object.assign({padding:"8px 16px",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"14px",color:"#333"},extra||{}),onClick:onclick},label);}
+function inpEl(type,placeholder,val,oninput,extra){return el("input",Object.assign({type:type||"text",placeholder:placeholder||"",value:val||"",className:"inp",onChange:oninput,onKeyUp:oninput,onInput:oninput},extra||{}));}
+
+function render(){
+  var app=qs("#app"); app.innerHTML="";
+  var s=state;
+  if(s.screen==="login"){app.appendChild(renderLogin());return;}
+  if(s.screen==="register"){app.appendChild(renderReg());return;}
+  if(s.screen==="home"){app.appendChild(renderHome());return;}
+  if(s.screen==="viagem"&&s.selV){app.appendChild(renderViagem());return;}
+  if(s.screen==="gestor"){app.appendChild(renderGestor());return;}
+  if(s.screen==="gestor_det"&&s.selV){app.appendChild(renderGestorDet());return;}
+}
+
+function makeModal(content,onClose){
+  var bg=el("div",{className:"modal-bg",onClick:onClose},[el("div",{className:"modal-box",onClick:function(e){e.stopPropagation();}},[content])]);
+  return bg;
+}
+
+function renderLogin(){
+  var emailInp=el("input",{type:"email",className:"inp",placeholder:"seu@email.com",value:state.lF.email});
+  emailInp.addEventListener("input",function(e){state.lF.email=e.target.value;});
+  var pwInp=el("input",{type:"password",className:"inp",placeholder:"••••••",value:state.lF.pw});
+  pwInp.addEventListener("input",function(e){state.lF.pw=e.target.value;});
+  pwInp.addEventListener("keydown",function(e){if(e.key==="Enter")doLogin();});
+  var errDiv=state.lF.err?el("div",{style:{color:"#a32d2d",fontSize:"13px",marginBottom:"8px"}},state.lF.err):null;
+  var wrap=el("div",{style:{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"24px",background:"#f7f8fa"}},[
+    el("div",{style:{width:"100%",maxWidth:"380px"}},[
+      el("div",{style:{textAlign:"center",marginBottom:"28px"}},[
+        el("div",{style:{width:"64px",height:"64px",borderRadius:"18px",background:"#2b5be0",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px",fontSize:"30px",color:"#fff"}},"\u2708"),
+        el("div",{style:{fontSize:"24px",fontWeight:"700",color:"#111"}},"TravelExpense"),
+        el("div",{style:{fontSize:"13px",color:"#888",marginTop:"4px"}},"Controle de reembolso corporativo")
+      ]),
+      el("div",{className:"card",style:{padding:"22px"}},[
+        el("div",{className:"lbl"},"E-mail"),emailInp,
+        el("div",{className:"lbl"},"Senha"),pwInp,
+        errDiv,
+        el("button",{className:"pri",onClick:doLogin},"Entrar"),
+        el("div",{style:{textAlign:"center",marginTop:"14px"}},[
+          el("span",{style:{fontSize:"13px",color:"#888"}},"N\\u00e3o tem conta? "),
+          el("button",{style:{fontSize:"13px",color:"#2b5be0",background:"none",border:"none",cursor:"pointer",padding:"0"},onClick:function(){state.screen="register";render();}},"Cadastre-se")
+        ])
+      ]),
+      el("div",{style:{fontSize:"11px",color:"#bbb",textAlign:"center",marginTop:"10px"}},"Gestor: "+GESTOR+" / admin123")
+    ])
+  ]);
+  return wrap;
+}
+
+function doLogin(){
+  var f=state.lF;
+  if(f.email===GESTOR&&f.pw==="admin123"){state.user={email:GESTOR,name:"Gestor Financeiro",role:"gestor"};state.screen="gestor";render();return;}
+  var u=state.users[f.email];
+  if(!u||u.pw!==f.pw){state.lF.err="E-mail ou senha incorretos.";render();return;}
+  state.user={email:f.email,name:u.name,role:"colaborador"};state.screen="home";render();
+}
+
+function renderReg(){
+  var ni=el("input",{type:"text",className:"inp",placeholder:"Seu nome",value:state.rF.name});
+  ni.addEventListener("input",function(e){state.rF.name=e.target.value;});
+  var ei=el("input",{type:"email",className:"inp",placeholder:"seu@empresa.com",value:state.rF.email});
+  ei.addEventListener("input",function(e){state.rF.email=e.target.value;});
+  var pi=el("input",{type:"password",className:"inp",placeholder:"M\\u00ednimo 4 caracteres",value:state.rF.pw});
+  pi.addEventListener("input",function(e){state.rF.pw=e.target.value;});
+  var err=state.rF.err?el("div",{style:{color:"#a32d2d",fontSize:"13px",marginBottom:"8px"}},state.rF.err):null;
+  return el("div",{style:{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"24px",background:"#f7f8fa"}},[
+    el("div",{style:{width:"100%",maxWidth:"380px"}},[
+      el("div",{style:{textAlign:"center",marginBottom:"20px"}},[el("div",{style:{fontSize:"20px",fontWeight:"700",color:"#111"}},"Criar conta"),el("div",{style:{fontSize:"13px",color:"#888"}},"Colaborador")]),
+      el("div",{className:"card",style:{padding:"22px"}},[
+        el("div",{className:"lbl"},"Nome completo"),ni,
+        el("div",{className:"lbl"},"E-mail corporativo"),ei,
+        el("div",{className:"lbl"},"Senha"),pi,err,
+        el("button",{className:"pri",onClick:doReg},"Criar conta"),
+        el("div",{style:{textAlign:"center",marginTop:"14px"}},el("button",{style:{fontSize:"13px",color:"#2b5be0",background:"none",border:"none",cursor:"pointer",padding:"0"},onClick:function(){state.screen="login";render();}},"\\u2190 Voltar ao login"))
+      ])
+    ])
+  ]);
+}
+
+function doReg(){
+  var f=state.rF;
+  if(!f.email||!f.name||!f.pw){state.rF.err="Preencha todos os campos.";render();return;}
+  if(f.email===GESTOR){state.rF.err="E-mail reservado.";render();return;}
+  if(state.users[f.email]){state.rF.err="E-mail j\\u00e1 cadastrado.";render();return;}
+  var nu=Object.assign({},state.users); nu[f.email]={name:f.name,pw:f.pw}; saveU(nu);
+  state.user={email:f.email,name:f.name,role:"colaborador"};state.screen="home";render();
+}
+
+function logout(){state.user=null;state.screen="login";state.lF={email:"",pw:"",err:""};render();}
+
+function hdr(title,back,onBack){
+  var parts=[];
+  if(back) parts.push(el("button",{style:{padding:"6px 12px",fontSize:"16px",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer"},onClick:onBack},"\\u2190"));
+  parts.push(el("div",{style:{flex:"1",fontWeight:"600",fontSize:"16px",color:"#111"}},title));
+  parts.push(el("button",{style:{fontSize:"12px",color:"#888",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",padding:"6px 10px"},onClick:logout},"Sair"));
+  return el("div",{className:"hdr"},parts);
+}
+
+function renderHome(){
+  var minhas=state.viagens.filter(function(v){return v.userEmail===state.user.email;});
+  var total=minhas.reduce(function(s,v){return s+totV(v);},0);
+  var stats=el("div",{className:"grid2"},[
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Total gasto"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#111"}},brl(total))]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Viagens"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#111"}},minhas.length)]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Pendentes"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#111"}},minhas.filter(function(v){return v.status==="pendente"||v.status==="enviado";}).length)]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Aprovadas"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#111"}},minhas.filter(function(v){return v.status==="aprovado";}).length)])
+  ]);
+  var newBtn=el("button",{style:{padding:"8px 16px",borderRadius:"8px",border:"none",background:"#2b5be0",color:"#fff",cursor:"pointer",fontSize:"14px",fontWeight:"500"},onClick:function(){showModalNovaViagem();}},"+ Nova viagem");
+  var listHdr=el("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"10px"}},[el("div",{style:{fontWeight:"600",color:"#111"}},"Minhas Viagens"),newBtn]);
+  var items=minhas.length===0?[el("div",{className:"sm",style:{textAlign:"center",padding:"40px"}},"Nenhuma viagem registrada")]:minhas.map(function(v){
+    var c=el("div",{className:"card",style:{cursor:"pointer"},onClick:function(){state.selV=v;state.screen="viagem";render();}},[
+      el("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},[
+        el("div",null,[el("div",{style:{fontWeight:"500",color:"#111",marginBottom:"2px"}},v.nome),el("div",{className:"sm"},"\uD83D\uDCCD "+v.destino+" \\u00b7 "+v.gastos.length+" gastos"),el("div",{style:{fontSize:"12px",color:"#aaa",marginTop:"2px"}},v.inicio+" \\u2192 "+v.fim)]),
+        el("div",{style:{textAlign:"right"}},[el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"4px"}},brl(totV(v))),el("span",{className:"badge",style:badgeSt(v.status)},SL[v.status]||v.status)])
+      ])
+    ]);
+    return c;
+  });
+  var page=el("div",{style:{background:"#f7f8fa",minHeight:"100vh"}},[hdr("Ol\\u00e1, "+state.user.name.split(" ")[0]+" \\u2708",false,null),el("div",{style:{padding:"16px"}},[stats,el("div",{style:{marginBottom:"16px"}}),listHdr].concat(items))]);
+  return page;
+}
+
+function showModalNovaViagem(){
+  var f={nome:"",destino:"",inicio:"",fim:""};
+  function buildModal(){
+    var ni=el("input",{type:"text",className:"inp",placeholder:"Ex: Feira Goi\\u00e2nia",value:f.nome}); ni.addEventListener("input",function(e){f.nome=e.target.value;});
+    var di=el("input",{type:"text",className:"inp",placeholder:"Ex: Goi\\u00e2nia, GO",value:f.destino}); di.addEventListener("input",function(e){f.destino=e.target.value;});
+    var ii=el("input",{type:"date",className:"inp",value:f.inicio}); ii.addEventListener("change",function(e){f.inicio=e.target.value;});
+    var fi=el("input",{type:"date",className:"inp",value:f.fim}); fi.addEventListener("change",function(e){f.fim=e.target.value;});
+    var content=el("div",null,[
+      el("div",{style:{fontWeight:"600",fontSize:"16px",color:"#111",marginBottom:"16px"}},"Nova Viagem"),
+      el("div",{className:"lbl"},"Nome da viagem"),ni,
+      el("div",{className:"lbl"},"Destino"),di,
+      el("div",{className:"grid2"},[el("div",null,[el("div",{className:"lbl"},"In\\u00edcio"),ii]),el("div",null,[el("div",{className:"lbl"},"Fim"),fi])]),
+      el("button",{className:"pri",onClick:function(){
+        if(!f.nome||!f.destino||!f.inicio||!f.fim)return;
+        var nv={id:uid(),userEmail:state.user.email,userName:state.user.name,nome:f.nome,destino:f.destino,inicio:f.inicio,fim:f.fim,status:"pendente",comentario:"",gastos:[]};
+        saveV(state.viagens.concat([nv]));render();
+      }},"Criar Viagem")
+    ]);
+    return makeModal(content,function(){render();});
+  }
+  var app=qs("#app"); app.appendChild(buildModal());
+}
+
+function renderViagem(){
+  var v=state.viagens.find(function(x){return x.id===state.selV.id;});
+  if(!v){state.screen="home";render();return el("div");}
+  var cs=catTots(v);
+  var catCards=cs.filter(function(c){return c.tot>0;}).map(function(c){
+    return el("div",{style:{background:"#f7f8fa",border:"1px solid #eee",borderRadius:"8px",padding:"8px 10px"}},[el("div",{style:{fontSize:"11px",color:"#888"}},c.cat),el("div",{style:{fontWeight:"500",fontSize:"14px",color:"#111"}},brl(c.tot))]);
+  });
+  var summary=el("div",{className:"card"},[
+    el("div",{style:{display:"flex",justifyContent:"space-between",marginBottom:"10px"}},[
+      el("div",null,[el("div",{className:"sm"},"\uD83D\uDCCD "+v.destino),el("div",{style:{fontSize:"12px",color:"#aaa"}},v.inicio+" \\u2192 "+v.fim)]),
+      el("span",{className:"badge",style:badgeSt(v.status)},SL[v.status]||v.status)
+    ]),
+    v.comentario?el("div",{style:{padding:"8px 10px",background:"#f5f5f5",borderRadius:"8px",fontSize:"13px",marginBottom:"10px"}},"\uD83D\uDCAC "+v.comentario):null,
+    el("div",{className:"grid2"},catCards),
+    el("div",{style:{borderTop:"1px solid #eee",marginTop:"10px",paddingTop:"10px",display:"flex",justifyContent:"space-between"}},[el("div",{style:{fontWeight:"500",color:"#111"}},"Total"),el("div",{style:{fontWeight:"700",fontSize:"16px",color:"#111"}},brl(totV(v)))])
+  ]);
+  var btns=el("div",{style:{display:"flex",gap:"8px",marginBottom:"12px"}},[
+    v.status==="pendente"?el("button",{style:{flex:"1",padding:"10px 0",borderRadius:"8px",border:"none",background:"#2b5be0",color:"#fff",cursor:"pointer",fontSize:"14px",fontWeight:"500"},onClick:function(){showModalGasto(v);}},"+ Gasto"):null,
+    el("button",{style:{flex:"1",padding:"10px 0",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"14px"},onClick:function(){printR(v);}},"Exportar PDF")
+  ]);
+  var enviarBtn=(v.status==="pendente"&&v.gastos.length>0)?el("button",{className:"pri",style:{marginBottom:"12px"},onClick:function(){
+    var tot=v.gastos.reduce(function(s,g){return s+g.valor;},0);
+    var updated=state.viagens.map(function(x){return x.id===v.id?Object.assign({},x,{status:"enviado"}):x;});
+    saveV(updated); render();
+    var body=encodeURIComponent("Solicita\\u00e7\\u00e3o de reembolso\\n\\nColaborador: "+state.user.name+"\\nViagem: "+v.nome+"\\nDestino: "+v.destino+"\\nPer\\u00edodo: "+v.inicio+" a "+v.fim+"\\nTotal: R$ "+tot.toFixed(2));
+    window.open("mailto:"+GESTOR+"?subject="+encodeURIComponent("Reembolso: "+v.nome)+"&body="+body);
+  }},"\uD83D\uDCE9 Enviar para reembolso"):null;
+  var gastoItems=v.gastos.map(function(g){
+    var reciboArea;
+    if(g.recibo){
+      reciboArea=el("img",{src:g.recibo,alt:"recibo",style:{height:"70px",width:"70px",objectFit:"cover",borderRadius:"8px",cursor:"pointer",border:"1px solid #ddd",marginTop:"10px"},onClick:function(){showModalRecibo(g);}});
+    } else if(v.status==="pendente"){
+      var camLabel=el("label",{style:{display:"inline-block",padding:"9px 14px",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"14px",marginRight:"8px",marginTop:"8px"}},"\uD83D\uDCF7 C\\u00e2mera");
+      var camInp=el("input",{type:"file",accept:"image/*",capture:"environment",style:{display:"none"}});
+      camInp.addEventListener("change",function(e){if(e.target.files[0])doAnexar(e.target.files[0],g.id);});
+      camLabel.appendChild(camInp);
+      var galLabel=el("label",{style:{display:"inline-block",padding:"9px 14px",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"14px",marginTop:"8px"}},"\uD83D\uDDBC Galeria");
+      var galInp=el("input",{type:"file",accept:"image/*",style:{display:"none"}});
+      galInp.addEventListener("change",function(e){if(e.target.files[0])doAnexar(e.target.files[0],g.id);});
+      galLabel.appendChild(galInp);
+      reciboArea=el("div",null,[camLabel,galLabel]);
+    } else {
+      reciboArea=el("span",{style:{fontSize:"12px",color:"#aaa"}},"Sem recibo");
+    }
+    var removeBtn=v.status==="pendente"?el("button",{style:{padding:"2px 8px",fontSize:"11px",marginTop:"4px",color:"#a32d2d",border:"1px solid #f5c1c1",background:"#fff",borderRadius:"6px",cursor:"pointer"},onClick:function(){
+      saveV(state.viagens.map(function(x){return x.id===v.id?Object.assign({},x,{gastos:x.gastos.filter(function(gg){return gg.id!==g.id;})}):x;}));render();
+    }},"remover"):null;
+    return el("div",{className:"card",style:{marginBottom:"8px"}},[
+      el("div",{style:{display:"flex",justifyContent:"space-between"}},[
+        el("div",{style:{flex:"1"}},[el("div",{style:{fontWeight:"500",fontSize:"14px",color:"#111"}},g.descricao),el("div",{className:"sm",style:{fontSize:"12px"}},g.data+" \\u00b7 "+g.categoria+(g.outros?" \\u2013 "+g.outros:""))]),
+        el("div",{style:{textAlign:"right"}},[el("div",{style:{fontWeight:"600",color:"#111"}},brl(g.valor)),removeBtn])
+      ]),
+      reciboArea
+    ]);
+  });
+  return el("div",{style:{background:"#f7f8fa",minHeight:"100vh"}},[
+    hdr(v.nome,true,function(){state.screen="home";state.selV=null;render();}),
+    el("div",{style:{padding:"16px"}},[summary,btns,enviarBtn,el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"8px"}},"Gastos ("+v.gastos.length+")"),v.gastos.length===0?el("div",{className:"sm",style:{textAlign:"center",padding:"24px"}},"Nenhum gasto registrado"):null].concat(gastoItems))
+  ]);
+}
+
+function doAnexar(file,gid){
+  var r=new FileReader();
+  r.onload=function(e){
+    saveV(state.viagens.map(function(v){return Object.assign({},v,{gastos:v.gastos.map(function(g){return g.id===gid?Object.assign({},g,{recibo:e.target.result}):g;})});}));
+    render();
+  };
+  r.readAsDataURL(file);
+}
+
+function showModalGasto(v){
+  var f={data:"",cat:"Transporte",desc:"",val:"",outros:"",recibo:null};
+  var previewImg=null;
+  function buildModal(){
+    var di=el("input",{type:"date",className:"inp",value:f.data}); di.addEventListener("change",function(e){f.data=e.target.value;});
+    var sel=el("select",{className:"inp"}); CATS.forEach(function(c){var o=el("option",{value:c},c);if(c===f.cat)o.selected=true;sel.appendChild(o);}); sel.addEventListener("change",function(e){f.cat=e.target.value;buildAndShow();});
+    var outrosEl=f.cat==="Outros"?el("input",{type:"text",className:"inp",placeholder:"Descreva a categoria",value:f.outros}):null; if(outrosEl)outrosEl.addEventListener("input",function(e){f.outros=e.target.value;});
+    var desci=el("input",{type:"text",className:"inp",placeholder:"Ex: Almo\\u00e7o com cliente",value:f.desc}); desci.addEventListener("input",function(e){f.desc=e.target.value;});
+    var vali=el("input",{type:"number",inputMode:"decimal",step:"0.01",className:"inp",placeholder:"0,00",value:f.val}); vali.addEventListener("input",function(e){f.val=e.target.value;});
+    var camLabel=el("label",{style:{flex:"1",textAlign:"center",padding:"11px 0",display:"block",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"15px"}},"\uD83D\uDCF7 C\\u00e2mera");
+    var camInp=el("input",{type:"file",accept:"image/*",capture:"environment",style:{display:"none"}}); camInp.addEventListener("change",function(e){var fi=e.target.files[0];if(!fi)return;var r=new FileReader();r.onload=function(re){f.recibo=re.target.result;buildAndShow();};r.readAsDataURL(fi);}); camLabel.appendChild(camInp);
+    var galLabel=el("label",{style:{flex:"1",textAlign:"center",padding:"11px 0",display:"block",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer",fontSize:"15px"}},"\uD83D\uDDBC Galeria");
+    var galInp=el("input",{type:"file",accept:"image/*",style:{display:"none"}}); galInp.addEventListener("change",function(e){var fi=e.target.files[0];if(!fi)return;var r=new FileReader();r.onload=function(re){f.recibo=re.target.result;buildAndShow();};r.readAsDataURL(fi);}); galLabel.appendChild(galInp);
+    var preview=f.recibo?el("div",{style:{marginBottom:"12px"}},el("img",{src:f.recibo,alt:"preview",style:{width:"100%",borderRadius:"8px",maxHeight:"180px",objectFit:"cover"}})):null;
+    var addBtn=el("button",{className:"pri",onClick:function(){
+      if(!f.data||!f.desc||!f.val)return;
+      var g={id:uid(),data:f.data,categoria:f.cat,descricao:f.desc,valor:parseFloat(f.val)||0,outros:f.outros,recibo:f.recibo};
+      saveV(state.viagens.map(function(x){return x.id===v.id?Object.assign({},x,{gastos:x.gastos.concat([g])}):x;}));render();
+    }},"Adicionar Gasto");
+    var content=el("div",null,[
+      el("div",{style:{fontWeight:"600",fontSize:"16px",color:"#111",marginBottom:"16px"}},"Registrar Gasto"),
+      el("div",{className:"lbl"},"Data"),di,
+      el("div",{className:"lbl"},"Categoria"),sel,
+      outrosEl?el("div",{className:"lbl"},"Especifique"):null,outrosEl,
+      el("div",{className:"lbl"},"Descri\\u00e7\\u00e3o"),desci,
+      el("div",{className:"lbl"},"Valor (R$)"),vali,
+      el("div",{className:"lbl"},"Recibo (opcional)"),
+      el("div",{style:{display:"flex",gap:"8px",marginBottom:"12px"}},[camLabel,galLabel]),
+      preview,addBtn
+    ]);
+    return makeModal(content,function(){render();});
+  }
+  function buildAndShow(){var app=qs("#app");var old=app.querySelector(".modal-bg");if(old)app.removeChild(old);app.appendChild(buildModal());}
+  buildAndShow();
+}
+
+function showModalRecibo(g){
+  var content=el("div",null,[
+    el("div",{style:{fontWeight:"500",fontSize:"15px",color:"#111",marginBottom:"12px"}},"Recibo \\u2014 "+g.descricao),
+    el("img",{src:g.recibo,alt:"recibo",style:{width:"100%",borderRadius:"8px"}}),
+    el("button",{style:{width:"100%",marginTop:"12px",padding:"11px 0",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer"},onClick:function(){render();}},"Fechar")
+  ]);
+  var app=qs("#app"); app.appendChild(makeModal(content,function(){render();}));
+}
+
+function printR(v){
+  var tot=v.gastos.reduce(function(s,g){return s+g.valor;},0);
+  var rows=v.gastos.map(function(g){return "<tr><td>"+g.data+"<\\/td><td>"+g.categoria+(g.outros?" - "+g.outros:"")+"<\\/td><td>"+g.descricao+"<\\/td><td>R$ "+g.valor.toFixed(2)+"<\\/td>"+(g.recibo?"<td><img src=\\'"+g.recibo+"\\' style=\\'height:60px\\'/><\\/td>":"<td>-<\\/td>")+"<\\/tr>";}).join("");
+  var w=window.open("","_blank");
+  w.document.write("<html><head><title>Relat\u00f3rio<\\/title><style>body{font-family:sans-serif;padding:24px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:8px}th{background:#f0f0f0}img{height:60px}<\\/style><\\/head><body><h2>Relat\u00f3rio de Reembolso<\\/h2><p><b>Colaborador:<\\/b> "+v.userName+"<\\/p><p><b>Viagem:<\\/b> "+v.nome+" \\u2014 "+v.destino+"<\\/p><p><b>Per\\u00edodo:<\\/b> "+v.inicio+" a "+v.fim+"<\\/p><p><b>Status:<\\/b> "+(SL[v.status]||v.status)+"<\\/p><table><tr><th>Data<\\/th><th>Categoria<\\/th><th>Descri\\u00e7\\u00e3o<\\/th><th>Valor<\\/th><th>Recibo<\\/th><\\/tr>"+rows+"<tr><td colspan=\\'3\\'><b>Total<\\/b><\\/td><td><b>R$ "+tot.toFixed(2)+"<\\/b><\\/td><td><\\/td><\\/tr><\\/table>"+(v.comentario?"<p><b>Coment\\u00e1rio:<\\/b> "+v.comentario+"<\\/p>":"")+"<br><button onclick=\\'window.print()\\'>Imprimir\\/PDF<\\/button><\\/body><\\/html>");
+  w.document.close();
+}
+
+function renderGestor(){
+  var todas=state.viagens.filter(function(v){return v.status!=="pendente";});
+  var aprv=todas.filter(function(v){return v.status==="aprovado";});
+  var stats=el("div",{className:"grid2"},[
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Aguardando"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#b47a00"}},todas.filter(function(v){return v.status==="enviado";}).length)]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Aprovadas"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#1a7a3a"}},aprv.length)]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Reprovadas"),el("div",{style:{fontWeight:"600",fontSize:"18px",color:"#a32d2d"}},todas.filter(function(v){return v.status==="reprovado";}).length)]),
+    el("div",{style:{background:"#fff",border:"1px solid #e8e8e8",borderRadius:"10px",padding:"12px 14px"}},[el("div",{style:{fontSize:"12px",color:"#888",marginBottom:"4px"}},"Total aprovado"),el("div",{style:{fontWeight:"600",fontSize:"16px",color:"#2b5be0"}},brl(aprv.reduce(function(s,v){return s+totV(v);},0)))])
+  ]);
+  var items=todas.length===0?[el("div",{className:"sm",style:{textAlign:"center",padding:"40px"}},"Nenhuma solicita\\u00e7\\u00e3o recebida")]:todas.map(function(v){
+    return el("div",{className:"card",style:{cursor:"pointer"},onClick:function(){state.selV=v;state.screen="gestor_det";render();}},[
+      el("div",{style:{display:"flex",justifyContent:"space-between"}},[
+        el("div",null,[el("div",{style:{fontWeight:"500",color:"#111",marginBottom:"2px"}},v.nome),el("div",{className:"sm",style:{fontSize:"12px"}},"\uD83D\uDC64 "+v.userName),el("div",{style:{fontSize:"12px",color:"#aaa"}},"\uD83D\uDCCD "+v.destino+" \\u00b7 "+v.inicio+" \\u2192 "+v.fim)]),
+        el("div",{style:{textAlign:"right"}},[el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"4px"}},brl(totV(v))),el("span",{className:"badge",style:badgeSt(v.status)},SL[v.status]||"Enviado")])
+      ])
+    ]);
+  });
+  return el("div",{style:{background:"#f7f8fa",minHeight:"100vh"}},[hdr("Painel do Gestor",false,null),el("div",{style:{padding:"16px"}},[stats,el("div",{style:{marginBottom:"12px"}}),el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"10px"}},"Solicita\\u00e7\\u00f5es")].concat(items))]);
+}
+
+function renderGestorDet(){
+  var v=state.viagens.find(function(x){return x.id===state.selV.id;});
+  if(!v){state.screen="gestor";render();return el("div");}
+  var cs=catTots(v);
+  var catCards=cs.filter(function(c){return c.tot>0;}).map(function(c){return el("div",{style:{background:"#f7f8fa",border:"1px solid #eee",borderRadius:"8px",padding:"8px 10px"}},[el("div",{style:{fontSize:"11px",color:"#888"}},c.cat),el("div",{style:{fontWeight:"500",fontSize:"14px",color:"#111"}},brl(c.tot))]);});
+  var summary=el("div",{className:"card"},[
+    el("div",{style:{display:"flex",justifyContent:"space-between",marginBottom:"8px"}},[el("div",null,[el("div",{style:{fontWeight:"500",color:"#111"}},v.userName),el("div",{className:"sm",style:{fontSize:"12px"}},"\uD83D\uDCCD "+v.destino+" \\u00b7 "+v.inicio+" \\u2192 "+v.fim)]),el("span",{className:"badge",style:badgeSt(v.status)},SL[v.status]||"Enviado")]),
+    el("div",{className:"grid2"},catCards),
+    el("div",{style:{borderTop:"1px solid #eee",paddingTop:"10px",marginTop:"10px",display:"flex",justifyContent:"space-between"}},[el("div",{style:{fontWeight:"500",color:"#111"}},"Total solicitado"),el("div",{style:{fontWeight:"700",fontSize:"16px",color:"#111"}},brl(totV(v)))])
+  ]);
+  var pdfBtn=el("button",{style:{width:"100%",marginBottom:"12px",padding:"11px 0",borderRadius:"8px",border:"1px solid #ccc",background:"#fff",cursor:"pointer"},onClick:function(){printR(v);}},"Exportar PDF");
+  var decisaoBox=null;
+  if(v.status==="enviado"){
+    var comentInp=el("textarea",{className:"inp",style:{height:"80px",resize:"none"},placeholder:"Justifique..."}); comentInp.value=state.coment||""; comentInp.addEventListener("input",function(e){state.coment=e.target.value;});
+    decisaoBox=el("div",{className:"card"},[
+      el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"8px"}},"Decis\\u00e3o"),
+      el("div",{className:"lbl"},"Coment\\u00e1rio (opcional)"),comentInp,
+      el("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px"}},[
+        el("button",{style:{padding:"13px 0",borderRadius:"10px",border:"none",background:"#1a7a3a",color:"#fff",fontWeight:"500",fontSize:"15px",cursor:"pointer"},onClick:function(){saveV(state.viagens.map(function(x){return x.id===v.id?Object.assign({},x,{status:"aprovado",comentario:state.coment||""}):x;}));state.coment="";render();}},"\\u2705 Aprovar"),
+        el("button",{style:{padding:"13px 0",borderRadius:"10px",border:"none",background:"#a32d2d",color:"#fff",fontWeight:"500",fontSize:"15px",cursor:"pointer"},onClick:function(){saveV(state.viagens.map(function(x){return x.id===v.id?Object.assign({},x,{status:"reprovado",comentario:state.coment||""}):x;}));state.coment="";render();}},"\\u274C Reprovar")
+      ])
+    ]);
+  }
+  var comentBox=v.comentario?el("div",{className:"card",style:{background:"#f5f5f5",fontSize:"13px"}},"\uD83D\uDCAC Coment\\u00e1rio: "+v.comentario):null;
+  var gastoItems=v.gastos.map(function(g){
+    var recEl=g.recibo?el("img",{src:g.recibo,alt:"recibo",style:{height:"72px",width:"72px",objectFit:"cover",borderRadius:"8px",marginTop:"8px",cursor:"pointer",border:"1px solid #ddd"},onClick:function(){showModalRecibo(g);}}):el("div",{style:{fontSize:"12px",color:"#aaa",marginTop:"6px"}},"Sem recibo");
+    return el("div",{className:"card",style:{marginBottom:"8px"}},[
+      el("div",{style:{display:"flex",justifyContent:"space-between"}},[el("div",null,[el("div",{style:{fontWeight:"500",fontSize:"14px",color:"#111"}},g.descricao),el("div",{className:"sm",style:{fontSize:"12px"}},g.data+" \\u00b7 "+g.categoria+(g.outros?" \\u2013 "+g.outros:""))]),el("div",{style:{fontWeight:"600",color:"#111"}},brl(g.valor))]),
+      recEl
+    ]);
+  });
+  return el("div",{style:{background:"#f7f8fa",minHeight:"100vh"}},[
+    hdr(v.nome,true,function(){state.screen="gestor";state.selV=null;render();}),
+    el("div",{style:{padding:"16px"}},[summary,pdfBtn,decisaoBox,comentBox,el("div",{style:{fontWeight:"600",color:"#111",marginBottom:"8px"}},"Gastos detalhados")].filter(Boolean).concat(gastoItems))
+  ]);
+}
+
+render();
+<\/script>
+</body>
+</html>`;
+    return html;
+  }
+
+  function handleDownload(){
+    const html = downloadApp();
+    const blob = new Blob([html],{type:"text/html"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "TravelExpense.html"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const totV = v => v.gastos.reduce((s,g)=>s+g.valor,0);
+  const catTots = v => CATS.map(c=>({cat:c,tot:v.gastos.filter(g=>g.categoria===c).reduce((s,g)=>s+g.valor,0)}));
+  const minhas = viagens.filter(v=>v.userEmail===user?.email);
+
+  function anexar(file,gid){
+    const r = new FileReader();
+    r.onload = async e => {
+      await saveV(viagens.map(v=>({...v,gastos:v.gastos.map(g=>g.id===gid?{...g,recibo:e.target.result}:g)})));
+    };
+    r.readAsDataURL(file);
+  }
+
+  async function decidir(vid,dec){
+    await saveV(viagens.map(v=>v.id===vid?{...v,status:dec,comentario:coment}:v));
+    setComent(""); setModal(null);
+  }
+
+  function printR(v){
+    const tot=v.gastos.reduce((s,g)=>s+g.valor,0);
+    const rows=v.gastos.map(g=>`<tr><td>${g.data}</td><td>${g.categoria}${g.outros?" - "+g.outros:""}</td><td>${g.descricao}</td><td>R$ ${g.valor.toFixed(2)}</td>${g.recibo?`<td><img src="${g.recibo}" style="height:60px"/></td>`:"<td>-</td>"}</tr>`).join("");
+    const w=window.open("","_blank");
+    w.document.write(`<html><head><title>Relatório</title><style>body{font-family:sans-serif;padding:24px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:8px}th{background:#f0f0f0}@media print{button{display:none}}</style></head><body><h2>Relatório de Reembolso</h2><p><b>Colaborador:</b> ${v.userName}</p><p><b>Viagem:</b> ${v.nome} — ${v.destino}</p><p><b>Período:</b> ${v.inicio} a ${v.fim}</p><p><b>Status:</b> ${SL[v.status]||v.status}</p><table><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th>Valor</th><th>Recibo</th></tr>${rows}<tr><td colspan="3"><b>Total</b></td><td><b>R$ ${tot.toFixed(2)}</b></td><td></td></tr></table>${v.comentario?`<p><b>Comentário:</b> ${v.comentario}</p>`:""}<br><button onclick="window.print()">Imprimir/PDF</button></body></html>`);
+    w.document.close();
+  }
+
+  if(!ready) return <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#666"}}>Carregando...</div>;
+
+  // LOGIN
+  if(screen==="login") return (
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24,background:"#f7f8fa"}}>
+      <div style={{width:"100%",maxWidth:380}}>
+        <div style={{textAlign:"center",marginBottom:28}}>
+          <div style={{width:64,height:64,borderRadius:18,background:"#2b5be0",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px",fontSize:30,color:"#fff"}}>✈</div>
+          <div style={{fontSize:24,fontWeight:700,color:"#111"}}>TravelExpense</div>
+          <div style={{fontSize:13,color:"#888",marginTop:4}}>Controle de reembolso corporativo</div>
+        </div>
+        <div style={{...cs.card,padding:22}}>
+          <Lbl c="E-mail"/>
+          <input style={cs.inp} type="email" placeholder="seu@email.com" value={lF.email} onChange={e=>setLF(d=>({...d,email:e.target.value,err:""}))}/>
+          <Lbl c="Senha"/>
+          <input style={cs.inp} type="password" placeholder="••••••" value={lF.pw} onChange={e=>setLF(d=>({...d,pw:e.target.value,err:""}))} onKeyDown={e=>e.key==="Enter"&&doLogin()}/>
+          {lF.err && <div style={{color:"#a32d2d",fontSize:13,marginBottom:8}}>{lF.err}</div>}
+          <button style={cs.pri} onClick={doLogin}>Entrar</button>
+          <div style={{textAlign:"center",marginTop:14}}>
+            <span style={{fontSize:13,color:"#888"}}>Não tem conta? </span>
+            <button style={{fontSize:13,color:"#2b5be0",background:"none",border:"none",cursor:"pointer",padding:0}} onClick={()=>setScreen("register")}>Cadastre-se</button>
+          </div>
+        </div>
+        <div style={{fontSize:11,color:"#bbb",textAlign:"center",marginTop:10}}>Gestor: {GESTOR_EMAIL} / admin123</div>
+      </div>
+    </div>
+  );
+
+  // CADASTRO
+  if(screen==="register") return (
+    <div style={{minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24,background:"#f7f8fa"}}>
+      <div style={{width:"100%",maxWidth:380}}>
+        <div style={{textAlign:"center",marginBottom:20}}>
+          <div style={{fontSize:20,fontWeight:700,color:"#111"}}>Criar conta</div>
+          <div style={{fontSize:13,color:"#888"}}>Colaborador</div>
+        </div>
+        <div style={{...cs.card,padding:22}}>
+          <Lbl c="Nome completo"/>
+          <input style={cs.inp} type="text" placeholder="Seu nome" value={rF.name} onChange={e=>setRF(d=>({...d,name:e.target.value,err:""}))}/>
+          <Lbl c="E-mail corporativo"/>
+          <input style={cs.inp} type="email" placeholder="seu@empresa.com" value={rF.email} onChange={e=>setRF(d=>({...d,email:e.target.value,err:""}))}/>
+          <Lbl c="Senha"/>
+          <input style={cs.inp} type="password" placeholder="Mínimo 4 caracteres" value={rF.pw} onChange={e=>setRF(d=>({...d,pw:e.target.value,err:""}))}/>
+          {rF.err && <div style={{color:"#a32d2d",fontSize:13,marginBottom:8}}>{rF.err}</div>}
+          <button style={cs.pri} onClick={doReg}>Criar conta</button>
+          <div style={{textAlign:"center",marginTop:14}}>
+            <button style={{fontSize:13,color:"#2b5be0",background:"none",border:"none",cursor:"pointer",padding:0}} onClick={()=>setScreen("login")}>← Voltar ao login</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // HOME
+  if(screen==="home"){
+    const total=minhas.reduce((s,v)=>s+totV(v),0);
+    return (
+      <div style={{background:"#f7f8fa",minHeight:"100vh"}}>
+        <DownloadBanner onDownload={handleDownload}/>
+        <Header title={`Olá, ${user.name.split(" ")[0]} ✈`} onLogout={logout}/>
+        <div style={{padding:16}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:16}}>
+            {[{l:"Total gasto",v:brl(total)},{l:"Viagens",v:minhas.length},{l:"Pendentes",v:minhas.filter(v=>v.status==="pendente"||v.status==="enviado").length},{l:"Aprovadas",v:minhas.filter(v=>v.status==="aprovado").length}].map(m=>(
+              <div key={m.l} style={{background:"#fff",border:"1px solid #e8e8e8",borderRadius:10,padding:"12px 14px"}}>
+                <div style={{fontSize:12,color:"#888",marginBottom:4}}>{m.l}</div>
+                <div style={{fontWeight:600,fontSize:18,color:"#111"}}>{m.v}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+            <div style={{fontWeight:600,color:"#111"}}>Minhas Viagens</div>
+            <button style={cs.btn({background:"#2b5be0",color:"#fff",border:"none",fontWeight:500})} onClick={()=>setModal("nova_viagem")}>+ Nova viagem</button>
+          </div>
+          {minhas.length===0 && <div style={{...cs.sm,textAlign:"center",padding:40}}>Nenhuma viagem registrada</div>}
+          {minhas.map(v=>(
+            <div key={v.id} style={{...cs.card,cursor:"pointer"}} onClick={()=>{setSelV(v);setScreen("viagem");}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+                <div>
+                  <div style={{fontWeight:500,color:"#111",marginBottom:2}}>{v.nome}</div>
+                  <div style={cs.sm}>📍 {v.destino} · {v.gastos.length} gastos</div>
+                  <div style={{fontSize:12,color:"#aaa",marginTop:2}}>{v.inicio} → {v.fim}</div>
+                </div>
+                <div style={{textAlign:"right"}}>
+                  <div style={{fontWeight:600,color:"#111",marginBottom:4}}>{brl(totV(v))}</div>
+                  <span style={cs.badge(v.status)}>{SL[v.status]||v.status}</span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        {modal==="nova_viagem" && (
+          <Modal onClose={()=>setModal(null)}>
+            <div style={{fontWeight:600,fontSize:16,color:"#111",marginBottom:16}}>Nova Viagem</div>
+            <Lbl c="Nome da viagem"/>
+            <input style={cs.inp} placeholder="Ex: Feira Goiânia" value={vF.nome} onChange={e=>setVF(d=>({...d,nome:e.target.value}))}/>
+            <Lbl c="Destino"/>
+            <input style={cs.inp} placeholder="Ex: Goiânia, GO" value={vF.destino} onChange={e=>setVF(d=>({...d,destino:e.target.value}))}/>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              <div><Lbl c="Início"/><input type="date" style={cs.inp} value={vF.inicio} onChange={e=>setVF(d=>({...d,inicio:e.target.value}))}/></div>
+              <div><Lbl c="Fim"/><input type="date" style={cs.inp} value={vF.fim} onChange={e=>setVF(d=>({...d,fim:e.target.value}))}/></div>
+            </div>
+            <button style={cs.pri} onClick={criarV}>Criar Viagem</button>
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
+  // VIAGEM DETALHE
+  if(screen==="viagem" && selVAtual){
+    const v=selVAtual; const cts=catTots(v);
+    return (
+      <div style={{background:"#f7f8fa",minHeight:"100vh"}}>
+        <DownloadBanner onDownload={handleDownload}/>
+        <Header title={v.nome} back onBack={()=>{setScreen("home");setSelV(null);}} onLogout={logout}/>
+        <div style={{padding:16}}>
+          <div style={cs.card}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}>
+              <div><div style={cs.sm}>📍 {v.destino}</div><div style={{fontSize:12,color:"#aaa"}}>{v.inicio} → {v.fim}</div></div>
+              <span style={cs.badge(v.status)}>{SL[v.status]||v.status}</span>
+            </div>
+            {v.comentario && <div style={{padding:"8px 10px",background:"#f5f5f5",borderRadius:8,fontSize:13,marginBottom:10}}>💬 {v.comentario}</div>}
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+              {cts.filter(c=>c.tot>0).map(c=>(
+                <div key={c.cat} style={{background:"#f7f8fa",border:"1px solid #eee",borderRadius:8,padding:"8px 10px"}}>
+                  <div style={{fontSize:11,color:"#888"}}>{c.cat}</div>
+                  <div style={{fontWeight:500,fontSize:14,color:"#111"}}>{brl(c.tot)}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{borderTop:"1px solid #eee",marginTop:10,paddingTop:10,display:"flex",justifyContent:"space-between"}}>
+              <div style={{fontWeight:500,color:"#111"}}>Total</div>
+              <div style={{fontWeight:700,fontSize:16,color:"#111"}}>{brl(totV(v))}</div>
+            </div>
+          </div>
+          <div style={{display:"flex",gap:8,marginBottom:12}}>
+            {v.status==="pendente" && <button style={cs.btn({flex:1,background:"#2b5be0",color:"#fff",border:"none",fontWeight:500})} onClick={()=>setModal("novo_gasto")}>+ Gasto</button>}
+            <button style={cs.btn({flex:1})} onClick={()=>printR(v)}>📄 PDF</button>
+          </div>
+          {v.status==="pendente" && v.gastos.length>0 && (
+            <button style={{...cs.pri,marginBottom:12}} onClick={async()=>{
+              await saveV(viagens.map(x=>x.id===v.id?{...x,status:"enviado"}:x));
+              const tot=v.gastos.reduce((s,g)=>s+g.valor,0);
+              const body=encodeURIComponent(`Solicitação de reembolso\n\nColaborador: ${user.name}\nViagem: ${v.nome}\nDestino: ${v.destino}\nTotal: R$ ${tot.toFixed(2)}`);
+              window.open(`mailto:${GESTOR_EMAIL}?subject=${encodeURIComponent("Reembolso: "+v.nome)}&body=${body}`);
+            }}>📩 Enviar para reembolso</button>
+          )}
+          <div style={{fontWeight:600,color:"#111",marginBottom:8}}>Gastos ({v.gastos.length})</div>
+          {v.gastos.length===0 && <div style={{...cs.sm,textAlign:"center",padding:24}}>Nenhum gasto registrado</div>}
+          {v.gastos.map(g=>(
+            <div key={g.id} style={{...cs.card,marginBottom:8}}>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                <div style={{flex:1}}>
+                  <div style={{fontWeight:500,fontSize:14,color:"#111"}}>{g.descricao}</div>
+                  <div style={{...cs.sm,fontSize:12}}>{g.data} · {g.categoria}{g.outros?" – "+g.outros:""}</div>
+                </div>
+                <div style={{textAlign:"right"}}>
+                  <div style={{fontWeight:600,color:"#111"}}>{brl(g.valor)}</div>
+                  {v.status==="pendente" && <button style={cs.btn({padding:"2px 8px",fontSize:11,marginTop:4,color:"#a32d2d",border:"1px solid #f5c1c1"})} onClick={async()=>await saveV(viagens.map(x=>x.id===v.id?{...x,gastos:x.gastos.filter(gg=>gg.id!==g.id)}:x))}>remover</button>}
+                </div>
+              </div>
+              <div style={{marginTop:10,display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+                {g.recibo ? (
+                  <img src={g.recibo} alt="recibo" style={{height:70,width:70,objectFit:"cover",borderRadius:8,cursor:"pointer",border:"1px solid #ddd"}} onClick={()=>setModal({type:"ver",g})}/>
+                ) : v.status==="pendente" ? (
+                  <>
+                    <label style={cs.btn({cursor:"pointer",padding:"9px 14px",fontSize:14,display:"inline-block"})}>
+                      📷 Câmera
+                      <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e=>{if(e.target.files[0])anexar(e.target.files[0],g.id);}}/>
+                    </label>
+                    <label style={cs.btn({cursor:"pointer",padding:"9px 14px",fontSize:14,display:"inline-block"})}>
+                      🖼 Galeria
+                      <input type="file" accept="image/*" style={{display:"none"}} onChange={e=>{if(e.target.files[0])anexar(e.target.files[0],g.id);}}/>
+                    </label>
+                  </>
+                ) : <span style={{fontSize:12,color:"#aaa"}}>Sem recibo</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+        {modal==="novo_gasto" && (
+          <Modal onClose={()=>setModal(null)}>
+            <div style={{fontWeight:600,fontSize:16,color:"#111",marginBottom:16}}>Registrar Gasto</div>
+            <Lbl c="Data"/><input type="date" style={cs.inp} value={gF.data} onChange={e=>setGF(d=>({...d,data:e.target.value}))}/>
+            <Lbl c="Categoria"/>
+            <select style={cs.inp} value={gF.cat} onChange={e=>setGF(d=>({...d,cat:e.target.value}))}>
+              {CATS.map(c=><option key={c}>{c}</option>)}
+            </select>
+            {gF.cat==="Outros" && <><Lbl c="Especifique"/><input style={cs.inp} placeholder="Descreva a categoria" value={gF.outros} onChange={e=>setGF(d=>({...d,outros:e.target.value}))}/></>}
+            <Lbl c="Descrição"/>
+            <input style={cs.inp} placeholder="Ex: Almoço com cliente" value={gF.desc} onChange={e=>setGF(d=>({...d,desc:e.target.value}))} autoComplete="off"/>
+            <Lbl c="Valor (R$)"/>
+            <input type="number" inputMode="decimal" step="0.01" style={cs.inp} placeholder="0,00" value={gF.val} onChange={e=>setGF(d=>({...d,val:e.target.value}))}/>
+            <Lbl c="Recibo (opcional)"/>
+            <div style={{display:"flex",gap:8,marginBottom:12}}>
+              <label style={cs.btn({flex:1,textAlign:"center",cursor:"pointer",padding:"11px 0",display:"block",fontSize:15})}>
+                📷 Câmera
+                <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>setGF(d=>({...d,recibo:ev.target.result}));r.readAsDataURL(f);}}/>
+              </label>
+              <label style={cs.btn({flex:1,textAlign:"center",cursor:"pointer",padding:"11px 0",display:"block",fontSize:15})}>
+                🖼 Galeria
+                <input type="file" accept="image/*" style={{display:"none"}} onChange={e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>setGF(d=>({...d,recibo:ev.target.result}));r.readAsDataURL(f);}}/>
+              </label>
+            </div>
+            {gF.recibo && <div style={{marginBottom:12}}><img src={gF.recibo} alt="preview" style={{width:"100%",borderRadius:8,maxHeight:180,objectFit:"cover"}}/></div>}
+            <button style={cs.pri} onClick={addGasto}>Adicionar Gasto</button>
+          </Modal>
+        )}
+        {modal?.type==="ver" && (
+          <Modal onClose={()=>setModal(null)}>
+            <div style={{fontWeight:500,fontSize:15,color:"#111",marginBottom:12}}>Recibo — {modal.g.descricao}</div>
+            <img src={modal.g.recibo} alt="recibo" style={{width:"100%",borderRadius:8}}/>
+            <button style={cs.btn({width:"100%",marginTop:12,padding:"11px 0"})} onClick={()=>setModal(null)}>Fechar</button>
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
+  // GESTOR HOME
+  if(screen==="gestor"){
+    const todas=viagens.filter(v=>v.status!=="pendente");
+    const aprv=todas.filter(v=>v.status==="aprovado");
+    return (
+      <div style={{background:"#f7f8fa",minHeight:"100vh"}}>
+        <Header title="Painel do Gestor 💼" onLogout={logout}/>
+        <div style={{padding:16}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:16}}>
+            {[{l:"Aguardando",v:todas.filter(v=>v.status==="enviado").length,c:"#b47a00"},{l:"Aprovadas",v:aprv.length,c:"#1a7a3a"},{l:"Reprovadas",v:todas.filter(v=>v.status==="reprovado").length,c:"#a32d2d"},{l:"Total aprovado",v:brl(aprv.reduce((s,v)=>s+totV(v),0)),c:"#2b5be0"}].map(m=>(
+              <div key={m.l} style={{background:"#fff",border:"1px solid #e8e8e8",borderRadius:10,padding:"12px 14px"}}>
+                <div style={{fontSize:12,color:"#888",marginBottom:4}}>{m.l}</div>
+                <div style={{fontWeight:600,fontSize:17,color:m.c}}>{m.v}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{fontWeight:600,color:"#111",marginBottom:10}}>Solicitações</div>
+          {todas.length===0 && <div style={{...cs.sm,textAlign:"center",padding:40}}>Nenhuma solicitação recebida</div>}
+          {todas.map(v=>(
+            <div key={v.id} style={{...cs.card,cursor:"pointer"}} onClick={()=>{setSelV(v);setScreen("gestor_det");}}>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                <div>
+                  <div style={{fontWeight:500,color:"#111",marginBottom:2}}>{v.nome}</div>
+                  <div style={{...cs.sm,fontSize:12}}>👤 {v.userName}</div>
+                  <div style={{fontSize:12,color:"#aaa"}}>📍 {v.destino} · {v.inicio} → {v.fim}</div>
+                </div>
+                <div style={{textAlign:"right"}}>
+                  <div style={{fontWeight:600,color:"#111",marginBottom:4}}>{brl(totV(v))}</div>
+                  <span style={cs.badge(v.status)}>{SL[v.status]||"Enviado"}</span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // GESTOR DETALHE
+  if(screen==="gestor_det" && selVAtual){
+    const v=selVAtual; const cts=catTots(v);
+    return (
+      <div style={{background:"#f7f8fa",minHeight:"100vh"}}>
+        <Header title={v.nome} back onBack={()=>{setScreen("gestor");setSelV(null);}} onLogout={logout}/>
+        <div style={{padding:16}}>
+          <div style={cs.card}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+              <div><div style={{fontWeight:500,color:"#111"}}>{v.userName}</div><div style={{...cs.sm,fontSize:12}}>📍 {v.destino} · {v.inicio} → {v.fim}</div></div>
+              <span style={cs.badge(v.status)}>{SL[v.status]||"Enviado"}</span>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:10}}>
+              {cts.filter(c=>c.tot>0).map(c=>(
+                <div key={c.cat} style={{background:"#f7f8fa",border:"1px solid #eee",borderRadius:8,padding:"8px 10px"}}>
+                  <div style={{fontSize:11,color:"#888"}}>{c.cat}</div>
+                  <div style={{fontWeight:500,fontSize:14,color:"#111"}}>{brl(c.tot)}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{borderTop:"1px solid #eee",paddingTop:10,display:"flex",justifyContent:"space-between"}}>
+              <div style={{fontWeight:500,color:"#111"}}>Total solicitado</div>
+              <div style={{fontWeight:700,fontSize:16,color:"#111"}}>{brl(totV(v))}</div>
+            </div>
+          </div>
+          <button style={cs.btn({width:"100%",marginBottom:12,padding:"11px 0"})} onClick={()=>printR(v)}>📄 Exportar PDF</button>
+          {v.status==="enviado" && (
+            <div style={cs.card}>
+              <div style={{fontWeight:600,color:"#111",marginBottom:8}}>Decisão</div>
+              <Lbl c="Comentário (opcional)"/>
+              <textarea style={{...cs.inp,height:80,resize:"none"}} placeholder="Justifique..." value={coment} onChange={e=>setComent(e.target.value)}/>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                <button style={{...cs.pri,background:"#1a7a3a"}} onClick={()=>decidir(v.id,"aprovado")}>✅ Aprovar</button>
+                <button style={{...cs.pri,background:"#a32d2d"}} onClick={()=>decidir(v.id,"reprovado")}>❌ Reprovar</button>
+              </div>
+            </div>
+          )}
+          {v.comentario && <div style={{...cs.card,background:"#f5f5f5",fontSize:13}}>💬 <b>Comentário:</b> {v.comentario}</div>}
+          <div style={{fontWeight:600,color:"#111",marginBottom:8}}>Gastos detalhados</div>
+          {v.gastos.map(g=>(
+            <div key={g.id} style={{...cs.card,marginBottom:8}}>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                <div><div style={{fontWeight:500,fontSize:14,color:"#111"}}>{g.descricao}</div><div style={{...cs.sm,fontSize:12}}>{g.data} · {g.categoria}{g.outros?" – "+g.outros:""}</div></div>
+                <div style={{fontWeight:600,color:"#111"}}>{brl(g.valor)}</div>
+              </div>
+              {g.recibo
+                ? <img src={g.recibo} alt="recibo" onClick={()=>setModal({type:"ver",g})} style={{height:72,width:72,objectFit:"cover",borderRadius:8,marginTop:8,cursor:"pointer",border:"1px solid #ddd"}}/>
+                : <div style={{fontSize:12,color:"#aaa",marginTop:6}}>Sem recibo</div>
+              }
+            </div>
+          ))}
+        </div>
+        {modal?.type==="ver" && (
+          <Modal onClose={()=>setModal(null)}>
+            <div style={{fontWeight:500,fontSize:15,color:"#111",marginBottom:12}}>Recibo — {modal.g.descricao}</div>
+            <img src={modal.g.recibo} alt="recibo" style={{width:"100%",borderRadius:8}}/>
+            <button style={cs.btn({width:"100%",marginTop:12,padding:"11px 0"})} onClick={()=>setModal(null)}>Fechar</button>
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+}
